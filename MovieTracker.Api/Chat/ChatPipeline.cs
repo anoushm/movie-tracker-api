@@ -4,8 +4,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Agents.AI;
+using Microsoft.Agents.AI.Workflows;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -20,59 +22,28 @@ using TelemetryHelpers = MovieTracker.Api.Telemetry.Telemetry;
 
 namespace MovieTracker.Api.Chat;
 
-public sealed class ChatPipeline : IChatPipeline
+internal sealed class ChatPipeline : IChatPipeline
 {
     private const int HydratedMovieLimit = 150;
 
-    private readonly Lazy<ChatResponseFormat> lazyMovieListResponseFormat;
-
     private readonly ChatSessionRepository repo;
-    private readonly Lazy<AIAgent> lazyAgent;
     private readonly Lazy<ChatPlanner> lazyChatPlanner;
     private readonly Lazy<MovieHydrator> lazyMovieHydrator;
-    private readonly ChatContextReducer contextReducer;
-    private readonly UsageLogger usageLogger;
+    private readonly TurnWorkflow turnWorkflow;
     private readonly ILogger<ChatPipeline> logger;
-    private readonly string deployedModel;
 
     public ChatPipeline(
         ChatSessionRepository repo,
-        Lazy<AIAgent> lazyAgent,
         Lazy<ChatPlanner> lazyChatPlanner,
         Lazy<MovieHydrator> lazyMovieHydrator,
-        ChatContextReducer contextReducer,
-        UsageLogger usageLogger,
-        IConfiguration configuration,
+        TurnWorkflow turnWorkflow,
         ILogger<ChatPipeline> logger)
     {
         this.repo = repo;
-        this.lazyAgent = lazyAgent;
         this.lazyChatPlanner = lazyChatPlanner;
         this.lazyMovieHydrator = lazyMovieHydrator;
-        this.contextReducer = contextReducer;
-        this.usageLogger = usageLogger;
+        this.turnWorkflow = turnWorkflow;
         this.logger = logger;
-        this.deployedModel = configuration["AzureOpenAI:DeploymentName"]!;
-
-        this.lazyMovieListResponseFormat = new Lazy<ChatResponseFormat>(() =>
-        {
-            JsonSerializerOptions structuredOutputJsonOptions =
-                new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { PropertyNamingPolicy = null };
-
-            return ChatResponseFormat.ForJsonSchema(
-                AIJsonUtilities.CreateJsonSchema(
-                    typeof(MovieListResponse),
-                    serializerOptions: structuredOutputJsonOptions,
-                    inferenceOptions: new AIJsonSchemaCreateOptions
-                    {
-                        TransformOptions = new AIJsonSchemaTransformOptions
-                        {
-                            DisallowAdditionalProperties = true,
-                            RequireAllProperties = true,
-                        }
-                    }),
-                nameof(MovieListResponse));
-        });
     }
 
     public async Task<IChatPipeline.StartOutcome> StartSessionAsync()
@@ -166,46 +137,67 @@ public sealed class ChatPipeline : IChatPipeline
     {
         List<AIChatMessage> chatMessages = chatSession.ChatHistory;
 
-        Task<string?> funnyFactTask = this.SafeGenerateFunnyFactAsync(input);
+        Task<FunnyFactResult?> funnyFactTask = this.SafeGenerateFunnyFactAsync(input);
 
         chatMessages.Add(new AIChatMessage(ChatRole.User, input));
 
-        ChatOptions chatOptions = new ChatOptions
-        {
-            ResponseFormat = this.lazyMovieListResponseFormat.Value,
-        };
+        TurnState initialState = new TurnState(
+            UserTurnText: input,
+            Session: chatSession,
+            FunnyFactTask: funnyFactTask,
+            ResolverResult: null,
+            FunnyFactWhenAvailable: null,
+            MainAssistantMessage: null,
+            CriticResult: null);
 
-        IEnumerable<AIChatMessage> reduced = await this.contextReducer.ReduceAsync([.. chatMessages], default);
-        List<AIChatMessage> modelMessages = reduced.ToList();
-
-        if (chatMessages.Count > 0)
+        int historyCountBefore = chatMessages.Count;
+        try
         {
-            TelemetryHelpers.ContextRetainedRatio.Record((double)modelMessages.Count / chatMessages.Count);
+            Run run = await InProcessExecution.RunAsync<TurnState>(
+                this.turnWorkflow.Workflow,
+                initialState,
+                sessionId: null,
+                CancellationToken.None);
+
+            TurnState? finalState = run.OutgoingEvents
+                .OfType<WorkflowOutputEvent>()
+                .Where(e => !e.IsIntermediate())
+                .Select(e => e.Data)
+                .OfType<TurnState>()
+                .LastOrDefault();
+
+            if (finalState?.ResolverResult != null
+                && string.Equals(finalState.ResolverResult.Kind, "ambiguous", StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(finalState.ResolverResult.ClarifyingQuestion))
+            {
+                chatSession.FunnyFact = null;
+                string clarifyingJson = JsonSerializer.Serialize(new MovieListResponse
+                {
+                    SystemMessage = finalState.ResolverResult.ClarifyingQuestion,
+                    MovieList = new List<MovieListItem>(),
+                });
+                AIChatMessage clarifying = new AIChatMessage(ChatRole.Assistant, clarifyingJson);
+                chatMessages.Add(clarifying);
+                return clarifying;
+            }
+
+            return finalState?.MainAssistantMessage;
         }
-
-        this.logger.LogInformation(
-            "Chat-Ask context: sending {IncludedMessages} of {TotalMessages} stored messages to the model",
-            modelMessages.Count, chatMessages.Count);
-
-        AgentResponse result = await this.lazyAgent.Value.RunAsync(modelMessages, null, new ChatClientAgentRunOptions(chatOptions));
-
-        chatMessages.AddRange(result.Messages);
-
-        TelemetryHelpers.ToolCallsPerTurn.Record(result.Messages.SelectMany(message => message.Contents).OfType<FunctionCallContent>().Count());
-
-        this.usageLogger.LogAndTag(result, this.deployedModel);
-
-        string? funnyFact = await funnyFactTask;
-        if (funnyFact != null)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            chatSession.FunnyFact = funnyFact;
+            AIChatMessage? mainAssistant = chatMessages
+                .Skip(historyCountBefore)
+                .LastOrDefault(m => m.Role == ChatRole.Assistant && !string.IsNullOrEmpty(m.Text));
+            if (mainAssistant != null)
+            {
+                this.logger.LogWarning(ex, "Workflow failed after main agent; returning main message and keeping fact.");
+                return mainAssistant;
+            }
+            throw;
         }
-
-        return result.Messages.LastOrDefault(
-            message => message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Text));
     }
 
-    private async Task<string?> SafeGenerateFunnyFactAsync(string input)
+    private async Task<FunnyFactResult?> SafeGenerateFunnyFactAsync(string input)
     {
         try
         {

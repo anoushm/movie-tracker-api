@@ -9,6 +9,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="GitHub.Copilot.SDK" Version="1.0.34-unstable.44588354783.g40dd772" />
+    <PackageReference Include="Microsoft.Agents.AI.GitHub.Copilot" Version="1.17.0" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.17.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.10" />
     <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
     <PackageReference Include="Azure.AI.OpenAI" Version="2.8.0-beta.1" />

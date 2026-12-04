@@ -136,7 +136,7 @@ public class ChatPlanner
     }
 
     [Description("Enhanced funny fact generator using Wikipedia data")]
-    public async Task<string?> GenerateEnhancedFunnyFactAsync(string userQuery)
+    public async Task<FunnyFactResult?> GenerateEnhancedFunnyFactAsync(string userQuery)
     {
         DetectedEntity entity = await DetectEntityAsync(userQuery);
 
@@ -162,7 +162,12 @@ public class ChatPlanner
             Keep it under 100 characters and make it engaging for movie fans.
             ";
         ChatResponse result = await this.chatClient.GetResponseAsync(enhancedPrompt);
-        return NullIfNone(result.Text);
+        string? trimmed = NullIfNone(result.Text);
+        if (trimmed == null)
+        {
+            return null;
+        }
+        return new FunnyFactResult(trimmed, wikipediaInfo.WikipediaContent?.Summary ?? string.Empty);
     }
 
     [Description("Gets detailed information about movies/actors for chat context")]

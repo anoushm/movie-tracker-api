@@ -31,7 +31,7 @@ public sealed class EvalItemBuilder
         }
         catch (Exception ex)
         {
-            return (new CaseResult(anchor.Id, ListIncludesCheck.CheckName, false, ex.Message), null);
+            return (new CaseResult(anchor.Id, anchor.Check, false, ex.Message), null);
         }
     }
 

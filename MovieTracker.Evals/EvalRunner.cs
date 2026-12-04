@@ -81,7 +81,24 @@ public sealed class EvalRunner
         for (int anchorIndex = 0; anchorIndex < this.plotAnchors.Count; anchorIndex++)
         {
             PlotAnchorCase anchor = this.plotAnchors[anchorIndex];
-            string expectedJson = JsonSerializer.Serialize(new ListIncludesExpected(anchor.Expected));
+            string expectedJson;
+            if (string.Equals(anchor.Check, AsksClarificationCheck.CheckName, StringComparison.Ordinal))
+            {
+                (AsksClarificationExpected? expected, string? skipReason) =
+                    await AsksClarificationTruthFetcher.FetchAsync(this.tmdbClient, anchor.Question);
+                if (skipReason is not null)
+                {
+                    results[anchorIndex] = new CaseResult(anchor.Id, anchor.Check, false, skipReason) { Skipped = true };
+                    continue;
+                }
+
+                expectedJson = JsonSerializer.Serialize(expected!);
+            }
+            else
+            {
+                expectedJson = JsonSerializer.Serialize(new ListIncludesExpected(anchor.Expected));
+            }
+
             (CaseResult? preMark, EvalItem? item) = await this.evalItemBuilder.BuildAnchorAsync(anchor, expectedJson);
             if (preMark is not null)
             {
@@ -91,10 +108,10 @@ public sealed class EvalRunner
 
             if (item is not null)
             {
-                if (!grouping.TryGetValue(ListIncludesCheck.CheckName, out List<(int, string, EvalItem)>? bucket))
+                if (!grouping.TryGetValue(anchor.Check, out List<(int, string, EvalItem)>? bucket))
                 {
                     bucket = new List<(int, string, EvalItem)>();
-                    grouping[ListIncludesCheck.CheckName] = bucket;
+                    grouping[anchor.Check] = bucket;
                 }
 
                 bucket.Add((anchorIndex, anchor.Id, item));
@@ -174,6 +191,7 @@ public sealed class EvalRunner
 
         List<string> checkOrder = new List<string>();
         checkOrder.Add(ListIncludesCheck.CheckName);
+        checkOrder.Add(AsksClarificationCheck.CheckName);
         foreach (CaseTemplate template in this.templates)
         {
             checkOrder.Add(template.Check);
