@@ -91,7 +91,7 @@ internal sealed class MainAgentStep
         {
             AIChatMessage resolvedHint = new AIChatMessage(
                 ChatRole.System,
-                $"The user means {state.ResolverResult.Title} ({state.ResolverResult.ReleaseYear}), TMDb ID {state.ResolverResult.TmdbId}. Call DescribeMovie or GetMovieRating with this id as needed.");
+                $"The user means {state.ResolverResult.Title} ({state.ResolverResult.ReleaseYear}), TMDb ID {state.ResolverResult.TmdbId}. Call DescribeMovie with this TMDb ID; if you need the rating, pass the ImdbId it returns to GetMovieRating.");
             modelMessages.Insert(0, resolvedHint);
         }
 
