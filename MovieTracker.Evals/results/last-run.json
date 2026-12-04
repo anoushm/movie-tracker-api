@@ -1,10 +1,16 @@
 {
-  "runAt": "2026-11-18T23:31:04.5110714+00:00",
-  "total": 16,
-  "passed": 14,
+  "runAt": "2026-12-03T01:30:16.8031326+00:00",
+  "total": 19,
+  "passed": 18,
   "perCheck": [
     {
       "check": "listIncludes",
+      "passed": 2,
+      "total": 2,
+      "skipped": 0
+    },
+    {
+      "check": "asksClarification",
       "passed": 2,
       "total": 2,
       "skipped": 0
@@ -35,9 +41,9 @@
     },
     {
       "check": "rating",
-      "passed": 0,
-      "total": 0,
-      "skipped": 2
+      "passed": 1,
+      "total": 1,
+      "skipped": 1
     },
     {
       "check": "trailer",
@@ -53,7 +59,7 @@
     },
     {
       "check": "funnyFactNotEmpty",
-      "passed": 1,
+      "passed": 2,
       "total": 2,
       "skipped": 0
     }
@@ -69,6 +75,20 @@
     {
       "id": "plot-mob-family",
       "check": "listIncludes",
+      "passed": true,
+      "reason": "ok",
+      "skipped": false
+    },
+    {
+      "id": "asksClarification-dune",
+      "check": "asksClarification",
+      "passed": true,
+      "reason": "ok",
+      "skipped": false
+    },
+    {
+      "id": "asksClarification-lion-king",
+      "check": "asksClarification",
       "passed": true,
       "reason": "ok",
       "skipped": false
@@ -104,15 +124,15 @@
     {
       "id": "identifyByPlot-1",
       "check": "identifyByPlot",
-      "passed": true,
-      "reason": "ok",
+      "passed": false,
+      "reason": "source movie \u0027Whalefall\u0027 (id 1255833) is not in the answer",
       "skipped": false
     },
     {
       "id": "identifyByPlot-2",
       "check": "identifyByPlot",
-      "passed": false,
-      "reason": "source movie \u0027Apocalypse Z: New World\u0027 (id 1507696) is not in the answer",
+      "passed": true,
+      "reason": "ok",
       "skipped": false
     },
     {
@@ -132,9 +152,9 @@
     {
       "id": "rating-1",
       "check": "rating",
-      "passed": false,
-      "reason": "no truth value",
-      "skipped": true
+      "passed": true,
+      "reason": "ok",
+      "skipped": false
     },
     {
       "id": "rating-2",
@@ -181,10 +201,10 @@
     {
       "id": "funnyFactNotEmpty-2",
       "check": "funnyFactNotEmpty",
-      "passed": false,
-      "reason": "funnyFact null or empty",
+      "passed": true,
+      "reason": "ok",
       "skipped": false
     }
   ],
-  "skipped": 2
+  "skipped": 1
 }

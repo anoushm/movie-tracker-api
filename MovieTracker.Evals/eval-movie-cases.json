@@ -9,6 +9,18 @@
       "id": "plot-mob-family",
       "question": "Show me classic mobster movies about a crime family",
       "expected": ["The Godfather"]
+    },
+    {
+      "id": "asksClarification-dune",
+      "question": "Tell me about Dune.",
+      "expected": [],
+      "check": "asksClarification"
+    },
+    {
+      "id": "asksClarification-lion-king",
+      "question": "Tell me about The Lion King.",
+      "expected": [],
+      "check": "asksClarification"
     }
   ]
 }

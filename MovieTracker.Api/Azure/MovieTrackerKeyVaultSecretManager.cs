@@ -12,6 +12,7 @@ public sealed class MovieTrackerKeyVaultSecretManager : KeyVaultSecretManager
             ["azure-openai-key"] = "AzureOpenAI:ApiKey",
             ["themoviedb-api-key"] = "TheMovieDb:Api-Key",
             ["omdb-api-key"] = "OpenMovieDb:Api-Key",
+            ["github-copilot-token"] = "GitHubCopilot:Token",
         };
 
     public override bool Load(SecretProperties secret)

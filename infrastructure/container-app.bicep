@@ -41,6 +41,11 @@ var secrets = [
     keyVaultUrl: '${keyVaultUri}/omdb-api-key'
     identity: managedIdentityId
   }
+  {
+    name: 'github-copilot-token'
+    keyVaultUrl: '${keyVaultUri}/github-copilot-token'
+    identity: managedIdentityId
+  }
 ]
 
 var envVars = [
@@ -63,6 +68,10 @@ var envVars = [
   {
     name: 'OpenMovieDb__Api-Key'
     secretRef: 'omdb-api-key'
+  }
+  {
+    name: 'GitHubCopilot__Token'
+    secretRef: 'github-copilot-token'
   }
   {
     name: 'Cosmos__Endpoint'

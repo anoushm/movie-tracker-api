@@ -41,9 +41,9 @@ az acr build --registry movietracker --image movie-tracker-api:latest MovieTrack
 MovieTracker.Api/           # Main API project
   Program.cs                # Composition root (minimal hosting)
   HealthEndpoints.cs        # MapHealthEndpoints extension
-  Agents/                   # MovieAgent (AIAgent registration)
+  Agents/                   # MovieAgent (default AIAgent registration), TitleResolverAgent (resolver AIAgent factory)
   Tools/                    # TmdbTools, OmdbTools, TrailerTools, WikipediaTools, DateTimeTools, ChatPlanner, MovieToolsRegistration (DI registration)
-  Chat/                     # ChatTurnEndpoints (HTTP-only: MapChatEndpoints with three inline route lambdas), IChatPipeline, ChatPipeline, ChatContextReducer, MovieHydrator, ChatPipelineRegistration
+  Chat/                     # ChatTurnEndpoints (HTTP-only: MapChatEndpoints with three inline route lambdas), IChatPipeline, ChatPipeline, ChatContextReducer, MovieHydrator, ChatPipelineRegistration, TurnWorkflow, ResolverStep, MainAgentStep, CriticStep, ResolverPrompt, TurnState, CopilotClientSupervisor
   Models/                   # Every DTO, record, and view model
   ChatSessions/             # ChatSessionRepository, MovieTrackerChatSession, ChatStartSystemPrompt, CosmosSystemTextJsonSerializer, ChatSessionRegistration
   Telemetry/                # InstrumentedAIFunction, ModelPricing, Telemetry, TelemetryRegistration
@@ -73,5 +73,5 @@ infrastructure/             # Azure Bicep IaC templates
 - HTTPS redirection is only enabled in Development
 - Container exposes ports 8080 (HTTP) and 8081
 - Uses system-assigned managed identity for Azure service access
-- Cosmos configuration keys: `Cosmos:Endpoint`, `Cosmos:Database`, `Cosmos:Container` (env-var equivalents `Cosmos__Endpoint`, `Cosmos__Database`, `Cosmos__Container`). Startup fails fast if any is missing.
+- Cosmos configuration keys: `Cosmos:Endpoint`, `Cosmos:Database`, `Cosmos:Container` (env-var equivalents `Cosmos__Endpoint`, `Cosmos__Database`, `Cosmos__Container`). Startup fails fast if any is missing. The critic agent reads `GitHubCopilot:Token` (env-var `GitHubCopilot__Token`) from Key Vault; if missing or invalid the critic is skipped and the turn still succeeds (soft dependency).
 - Local run is `az login` + `dotnet run`. Secrets come from Key Vault via `AzureCliCredential`; non-secret `Azure:TenantId`, `KeyVault:Uri`, and `Cosmos:Endpoint` live in the gitignored `MovieTracker.Api/appsettings.Development.json`. That file is only loaded when the Development ASP.NET Core environment is active — ensured by either a local `MovieTracker.Api/Properties/launchSettings.json` or `$env:ASPNETCORE_ENVIRONMENT = "Development"`. `AZURE_CLIENT_ID` and `AZURE_TOKEN_CREDENTIALS` are no longer meaningful locally — the `CONTAINER_APP_NAME` env var is the only signal for "running in Azure".
