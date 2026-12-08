@@ -12,6 +12,8 @@ The Azure Container App pulls secrets from Key Vault at deployment time. **These
 |-------------|-------------|---------------|
 | `azure-openai-key` | Azure OpenAI API key | Azure Portal → Cognitive Services → Keys |
 | `themoviedb-api-key` | TheMovieDB API key | https://www.themoviedb.org/settings/api |
+| `omdb-api-key` | OMDb API key | https://www.omdbapi.com/apikey.aspx |
+| `github-copilot-token` | GitHub fine-grained Copilot token for the critic agent | https://github.com/settings/tokens — fine-grained token with the Copilot Requests permission |
 
 #### Setup Commands
 
@@ -21,6 +23,12 @@ az keyvault secret set --vault-name movie-tracker-kv --name azure-openai-key --v
 
 # Set TheMovieDB key
 az keyvault secret set --vault-name movie-tracker-kv --name themoviedb-api-key --value "<your-themoviedb-key>"
+
+# Set OMDb key
+az keyvault secret set --vault-name movie-tracker-kv --name omdb-api-key --value "<your-omdb-key>"
+
+# Set GitHub Copilot token
+az keyvault secret set --vault-name movie-tracker-kv --name github-copilot-token --value "<your-github-copilot-token>"
 ```
 
 #### Verify Secrets Exist
@@ -33,6 +41,8 @@ Expected output:
 ```
 azure-openai-key
 themoviedb-api-key
+omdb-api-key
+github-copilot-token
 ```
 
 > ⚠️ **Important**: If you deploy the Container App before these secrets exist, the deployment will fail with a Key Vault reference error. Always run the setup commands above first.
@@ -124,13 +134,14 @@ The API talks to the deployed Cosmos account from your laptop over the public en
 
 ### Configuration keys
 
-The API reads three non-secret keys:
+The API reads three non-secret Cosmos keys plus one Key Vault-backed Copilot secret:
 
 | Key | Local value | Where it comes from in Azure |
 |-----|-------------|------------------------------|
 | `Cosmos:Endpoint` | `https://movie-tracker-cosmos.documents.azure.com:443/` | `Cosmos__Endpoint` env var on the Container App |
 | `Cosmos:Database` | `database` | `appsettings.json` (also `Cosmos__Database` on the Container App) |
 | `Cosmos:Container` | `chat-sessions` | `appsettings.json` (also `Cosmos__Container` on the Container App) |
+| `GitHubCopilot:Token` | Pulled from Key Vault secret `github-copilot-token` via `MovieTrackerKeyVaultSecretManager` | `GitHubCopilot__Token` env var on the Container App (Key Vault-referenced secret) |
 
 Only `Cosmos:Endpoint` needs to be supplied locally, and the local, gitignored `appsettings.Development.json` (see Local Development above) already contains it along with `Azure:TenantId` and `KeyVault:Uri`.
 
@@ -169,10 +180,14 @@ A 503 with `reason: "authorization"` immediately after granting the role is expe
 
 | Endpoint | Description |
 |----------|-------------|
-| `POST /ask` | Ask the movie assistant a question |
+| `GET /api/chat/start` | Create a new chat session; returns `{ chatId }` |
+| `POST /api/chat/{chatId}/ask` | Ask the movie assistant a question; returns the full chat history as `ChatMessageResponse` |
+| `POST /api/chat/{chatId}/ask/v2` | Ask the movie assistant a question; returns only the new assistant turn as `ChatTurnResponse` |
 | `GET /health` | Liveness probe |
 | `GET /health/ready` | Readiness probe |
 | `GET /health/cosmos` | Cosmos DB connectivity probe (real read round trip via managed identity) |
+| `GET /health/tmdb` | TheMovieDB connectivity probe |
+| `GET /health/openai` | Azure OpenAI connectivity probe |
 | `GET /version` | Build info and environment |
 
 ## Architecture
@@ -190,6 +205,23 @@ A 503 with `reason: "authorization"` immediately after granting the role is expe
             ▼
    ┌────────────────┐         ┌─────────────────┐
    │  Azure OpenAI  │         │   TheMovieDB    │
-   │   (gpt-4o)     │         │      API        │
+   │ (gpt-5-4-mini) │         │      API        │
    └────────────────┘         └─────────────────┘
+```
+
+### Chat turn flow (multi-agent)
+
+```mermaid
+flowchart TD
+    Q["User question"] --> R["Resolver agent<br/>resolved / ambiguous / none"]
+    Q --> F["Funny fact<br/>Wikipedia + LLM, runs in parallel"]
+    R -->|ambiguous| C["Clarifying question<br/>funny fact dropped"]
+    R -->|resolved or none| M["Main agent"]
+    F -.-> M
+    M -->|fact + Wikipedia summary| K["Critic: Claude Haiku 5.5<br/>via Copilot SDK"]
+    M -->|no fact| A["Answer<br/>/ask and /ask/v2, same shape"]
+    K -->|supported: fact kept| A
+    K -->|unsupported: fact dropped| A
+    K -->|error or timeout: fact kept| A
+    C --> A
 ```

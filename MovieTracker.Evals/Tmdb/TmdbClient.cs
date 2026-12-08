@@ -25,6 +25,33 @@ public sealed class TmdbClient : IDisposable
         this.httpClient.Dispose();
     }
 
+    public async Task<IReadOnlyList<MovieSummary>> SearchTitleAsync(string title)
+    {
+        string encoded = Uri.EscapeDataString(title);
+        string path = $"search/movie?api_key={this.apiKey}&query={encoded}&include_adult=false&page=1";
+        using JsonDocument document = await this.GetJsonOrThrowAsync(path);
+
+        JsonElement root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("results", out JsonElement results)
+            || results.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException("TMDb /search/movie response missing results array");
+        }
+
+        List<MovieSummary> list = new List<MovieSummary>();
+        foreach (JsonElement entry in results.EnumerateArray())
+        {
+            MovieSummary? summary = this.TryParseSummary(entry);
+            if (summary is not null)
+            {
+                list.Add(summary);
+            }
+        }
+
+        return list;
+    }
+
     public async Task<IReadOnlyList<MovieSummary>> GetPopularAsync()
     {
         string path = $"movie/popular?api_key={this.apiKey}&page=1";
