@@ -1,227 +1,276 @@
 # Movie Tracker API
 
-A .NET 10 movie-assistant API using Azure OpenAI and TheMovieDB. Deployed to Azure Container Apps via Bicep.
+A .NET 10 movie-assistant API (Application Programming Interface) with three agents (resolver, main, critic) on MAF (Microsoft Agent Framework), an eval harness, and Azure Container Apps deployed with Bicep and GitHub Actions.
+Frontend: [anoushm/movie-tracker-app](https://github.com/anoushm/movie-tracker-app) · Live demo: <https://green-mud-037bbdc1e.5.azurestaticapps.net>.
 
-## Prerequisites
+## Highlights
 
-### 1. Key Vault Secrets (Required Before Deployment)
+**Where to look.**
 
-The Azure Container App pulls secrets from Key Vault at deployment time. **These secrets must exist in Key Vault BEFORE deploying the infrastructure**, otherwise the Container App deployment will fail.
+| What | Where |
+|---|---|
+| Multi-agent turn (MAF workflow with resolver, main, critic) | `MovieTracker.Api/Chat/TurnWorkflow.cs` and sibling `*Step.cs` files |
+| Resolver agent (Azure OpenAI, structured JSON (JavaScript Object Notation) output) | `MovieTracker.Api/Agents/TitleResolverAgent.cs`, `MovieTracker.Api/Chat/ResolverStep.cs` |
+| Main agent (Azure OpenAI + 21 tools) | `MovieTracker.Api/Agents/MovieAgent.cs`, `MovieTracker.Api/Chat/MainAgentStep.cs` |
+| Critic (Claude Haiku 5.5 via GitHub Copilot SDK (Software Development Kit), fail-open) | `MovieTracker.Api/Chat/CriticStep.cs`, `MovieTracker.Api/Chat/CopilotClientSupervisor.cs` |
+| Eval harness (10 checks, two cases each, SKIP support) | `MovieTracker.Evals/` |
+| Last eval run (18 / 19, 1 skipped) | `MovieTracker.Evals/results/last-run.json` |
+| Telemetry (spans, tokens, cost per step) | `MovieTracker.Api/Telemetry/` |
+| Infrastructure (Bicep) | `infrastructure/main.bicep` and modules |
+| Setup, secrets, Cosmos local dev | [`infrastructure/README.md`](infrastructure/README.md) |
 
-| Secret Name | Description | How to Obtain |
-|-------------|-------------|---------------|
-| `azure-openai-key` | Azure OpenAI API key | Azure Portal → Cognitive Services → Keys |
-| `themoviedb-api-key` | TheMovieDB API key | https://www.themoviedb.org/settings/api |
-| `omdb-api-key` | OMDb API key | https://www.omdbapi.com/apikey.aspx |
-| `github-copilot-token` | GitHub fine-grained Copilot token for the critic agent | https://github.com/settings/tokens — fine-grained token with the Copilot Requests permission |
+## System overview
 
-#### Setup Commands
+**Deployed shape.** The Angular SPA (single page application) on Azure Static Web Apps calls the Container App, which fans out to Azure OpenAI, the Copilot SDK critic, three movie data sources (TMDb for The Movie Database, OMDb for Open Movie Database, and Wikipedia), Cosmos DB, Key Vault and App Insights (Application Insights).
 
-```bash
-# Set Azure OpenAI key
-az keyvault secret set --vault-name movie-tracker-kv --name azure-openai-key --value "<your-azure-openai-key>"
-
-# Set TheMovieDB key
-az keyvault secret set --vault-name movie-tracker-kv --name themoviedb-api-key --value "<your-themoviedb-key>"
-
-# Set OMDb key
-az keyvault secret set --vault-name movie-tracker-kv --name omdb-api-key --value "<your-omdb-key>"
-
-# Set GitHub Copilot token
-az keyvault secret set --vault-name movie-tracker-kv --name github-copilot-token --value "<your-github-copilot-token>"
+```mermaid
+flowchart LR
+    SPA["Angular SPA<br/>Azure Static Web Apps"] --> API["Container App<br/>movie-tracker-api"]
+    API --> AOAI["Azure OpenAI<br/>resolver + main"]
+    API --> CRIT["Copilot SDK<br/>Claude Haiku 5.5 critic"]
+    API --> TMDB["TMDb"]
+    API --> OMDB["OMDb"]
+    API --> WIKI["Wikipedia"]
+    API --> COSMOS["Cosmos DB<br/>chat-sessions"]
+    API --> KV["Key Vault<br/>secrets"]
+    API --> AI["App Insights<br/>traces + metrics"]
 ```
 
-#### Verify Secrets Exist
+## Multi-agent turn
 
-```bash
-az keyvault secret list --vault-name movie-tracker-kv --query "[].name" -o tsv
-```
-
-Expected output:
-```
-azure-openai-key
-themoviedb-api-key
-omdb-api-key
-github-copilot-token
-```
-
-> ⚠️ **Important**: If you deploy the Container App before these secrets exist, the deployment will fail with a Key Vault reference error. Always run the setup commands above first.
-
-### 2. Azure Resources
-
-The following resources are provisioned by the Bicep templates:
-
-- Resource Group: `RG-MovieTracker-Demo`
-- Container Registry: `movietracker.azurecr.io`
-- Container Apps Environment: `movie-tracker-env`
-- Container App: `movie-tracker-api`
-- Key Vault: `movie-tracker-kv`
-- Azure OpenAI: `movie-tracker-openai` (in `Rg-Movie-Tracker`)
-
-## Deployment
-
-### First-Time Setup
-
-1. **Add secrets to Key Vault** (see Prerequisites above)
-
-2. **Deploy infrastructure:**
-   ```bash
-   cd infrastructure
-   az deployment group create \
-     --resource-group RG-MovieTracker-Demo \
-     --template-file main.bicep \
-     --parameters demo.parameters.json
-   ```
-
-3. **Build and push container image:**
-   ```bash
-   az acr build --registry movietracker --image movie-tracker-api:latest .
-   ```
-
-### Subsequent Deployments
-
-CI/CD via GitHub Actions handles deployments automatically on push to `main`.
-
-## Secret Rotation
-
-To rotate secrets:
-
-1. Update the secret in Key Vault:
-   ```bash
-   az keyvault secret set --vault-name movie-tracker-kv --name azure-openai-key --value "<new-key>"
-   ```
-
-2. Restart the Container App to pull new secret:
-   ```bash
-   az containerapp revision restart -n movie-tracker-api -g RG-MovieTracker-Demo --revision <revision-name>
-   ```
-
-   Or create a new revision:
-   ```bash
-   az containerapp update -n movie-tracker-api -g RG-MovieTracker-Demo
-   ```
-
-## Local Development
-
-The local flow is `az login` plus `dotnet run` under the Development ASP.NET Core environment. No `set` commands for secrets, no .NET user-secrets, no secret material on disk. The eval harness (`MovieTracker.Evals`) always runs in Development (its `HarnessHost` selects it). For the API itself, Development must be active so `appsettings.Development.json` is loaded — either through a `MovieTracker.Api/Properties/launchSettings.json` with `ASPNETCORE_ENVIRONMENT=Development` (gitignored, per developer) or by exporting `$env:ASPNETCORE_ENVIRONMENT = "Development"` in the shell before `dotnet run --project MovieTracker.Api`.
-
-The API and the eval harness both pick up:
-
-- Secrets (`AzureOpenAI:ApiKey`, `TheMovieDb:Api-Key`, `OpenMovieDb:Api-Key`) from `movie-tracker-kv` via the Azure Key Vault configuration provider, authenticated as you through `AzureCliCredential`.
-- Non-secret endpoint values (`Azure:TenantId`, `KeyVault:Uri`, `Cosmos:Endpoint`) from a local, gitignored `MovieTracker.Api/appsettings.Development.json`:
-
-  ```json
-  {
-    "Azure":    { "TenantId": "cf732866-97a2-4a44-8301-be829baafe11" },
-    "KeyVault": { "Uri":      "https://movie-tracker-kv.vault.azure.net/" },
-    "Cosmos":   { "Endpoint": "https://movie-tracker-cosmos.documents.azure.com:443/" }
-  }
-  ```
-
-The "am I in Azure?" switch is the `CONTAINER_APP_NAME` environment variable (the Container Apps platform sets it). Locally, that variable is unset, so `AZURE_CLIENT_ID` and `AZURE_TOKEN_CREDENTIALS` are irrelevant — stale values from earlier experiments do not affect the local credential chain.
-
-## Cosmos DB Local Development
-
-The API talks to the deployed Cosmos account from your laptop over the public endpoint, authenticating as *you* via `az login`. No connection string is ever used; local and deployed runs read from the same account.
-
-### Deployed account
-
-- Account: `movie-tracker-cosmos`
-- Resource group: `RG-MovieTracker-Demo`
-- Region: `westus3`
-- Database: `database`
-- Container: `chat-sessions`
-
-### Configuration keys
-
-The API reads three non-secret Cosmos keys plus one Key Vault-backed Copilot secret:
-
-| Key | Local value | Where it comes from in Azure |
-|-----|-------------|------------------------------|
-| `Cosmos:Endpoint` | `https://movie-tracker-cosmos.documents.azure.com:443/` | `Cosmos__Endpoint` env var on the Container App |
-| `Cosmos:Database` | `database` | `appsettings.json` (also `Cosmos__Database` on the Container App) |
-| `Cosmos:Container` | `chat-sessions` | `appsettings.json` (also `Cosmos__Container` on the Container App) |
-| `GitHubCopilot:Token` | Pulled from Key Vault secret `github-copilot-token` via `MovieTrackerKeyVaultSecretManager` | `GitHubCopilot__Token` env var on the Container App (Key Vault-referenced secret) |
-
-Only `Cosmos:Endpoint` needs to be supplied locally, and the local, gitignored `appsettings.Development.json` (see Local Development above) already contains it along with `Azure:TenantId` and `KeyVault:Uri`.
-
-Startup fails fast if any of the three Cosmos keys is missing.
-
-### `AZURE_CLIENT_ID` and `AZURE_TOKEN_CREDENTIALS` locally
-
-These variables are only meaningful inside the Container App. Locally the app checks `CONTAINER_APP_NAME`, which is unset, so neither `AZURE_CLIENT_ID` nor `AZURE_TOKEN_CREDENTIALS` affect the credential chain — the API uses `AzureCliCredential` with the configured `Azure:TenantId`. You do not need to clear them.
-
-### One-time data-plane role grant (per developer)
-
-The account has `disableLocalAuth: true`, so you need the built-in **Cosmos DB Built-in Data Contributor** role (`00000000-0000-0000-0000-000000000002`) on your own user principal before the probe will succeed. Run once:
-
-```powershell
-az cosmosdb sql role assignment create --account-name movie-tracker-cosmos --resource-group RG-MovieTracker-Demo --scope "/" --principal-id (az ad signed-in-user show --query id -o tsv) --role-definition-id 00000000-0000-0000-0000-000000000002
-```
-
-### Verify
-
-```powershell
-az login
-dotnet run --project MovieTracker.Api/MovieTracker.Api.csproj
-# then, from a second terminal, against the port shown in the console (e.g. 5000):
-curl http://localhost:5000/health/cosmos
-```
-
-Expected body:
-
-```json
-{"status":"ok","account":"movie-tracker-cosmos.documents.azure.com","database":"database","container":"chat-sessions"}
-```
-
-A 503 with `reason: "authorization"` immediately after granting the role is expected — Cosmos data-plane role propagation can take up to a minute. Retry.
-
-## API Endpoints
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /api/chat/start` | Create a new chat session; returns `{ chatId }` |
-| `POST /api/chat/{chatId}/ask` | Ask the movie assistant a question; returns the full chat history as `ChatMessageResponse` |
-| `POST /api/chat/{chatId}/ask/v2` | Ask the movie assistant a question; returns only the new assistant turn as `ChatTurnResponse` |
-| `GET /health` | Liveness probe |
-| `GET /health/ready` | Readiness probe |
-| `GET /health/cosmos` | Cosmos DB connectivity probe (real read round trip via managed identity) |
-| `GET /health/tmdb` | TheMovieDB connectivity probe |
-| `GET /health/openai` | Azure OpenAI connectivity probe |
-| `GET /version` | Build info and environment |
-
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    Azure Container Apps                       │
-│  ┌─────────────────┐    ┌─────────────────┐                  │
-│  │ movie-tracker-  │───▶│   Key Vault     │                  │
-│  │      api        │    │ (secrets pull)  │                  │
-│  └────────┬────────┘    └─────────────────┘                  │
-│           │                                                   │
-└───────────┼───────────────────────────────────────────────────┘
-            │
-            ▼
-   ┌────────────────┐         ┌─────────────────┐
-   │  Azure OpenAI  │         │   TheMovieDB    │
-   │ (gpt-5-4-mini) │         │      API        │
-   └────────────────┘         └─────────────────┘
-```
-
-### Chat turn flow (multi-agent)
+**One MAF workflow, three agents.** `TurnWorkflow.cs` wires three `FunctionExecutor` steps with two conditional edges. The resolver decides the turn shape; the critic runs only when a funny fact arrived with a Wikipedia summary to grade against.
 
 ```mermaid
 flowchart TD
-    Q["User question"] --> R["Resolver agent<br/>resolved / ambiguous / none"]
-    Q --> F["Funny fact<br/>Wikipedia + LLM, runs in parallel"]
+    Q["User question"] --> R["Resolver agent<br/>resolved / ambiguous / none / error"]
+    Q --> F["Funny fact<br/>Wikipedia + LLM (Large Language Model), parallel"]
     R -->|ambiguous| C["Clarifying question<br/>funny fact dropped"]
-    R -->|resolved or none| M["Main agent"]
+    R -->|resolved, none or error| M["Main agent"]
     F -.-> M
-    M -->|fact + Wikipedia summary| K["Critic: Claude Haiku 5.5<br/>via Copilot SDK"]
-    M -->|no fact| A["Answer<br/>/ask and /ask/v2, same shape"]
+    M -->|fact with Wikipedia summary| K["Critic: Claude Haiku 5.5<br/>via Copilot SDK"]
+    M -->|fact without summary, or no fact| A["Answer<br/>/ask returns history, /ask/v2 returns new turn"]
     K -->|supported: fact kept| A
     K -->|unsupported: fact dropped| A
-    K -->|error or timeout: fact kept| A
+    K -->|timeout or error: fact kept| A
     C --> A
 ```
+
+**One `/ask/v2` request, end to end.**
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client
+    participant API as Container App
+    participant Cos as Cosmos DB
+    participant Fun as Funny fact (Wikipedia + LLM)
+    participant WF as MAF workflow
+    Client->>API: POST /api/chat/{chatId}/ask/v2
+    API->>Cos: Load session
+    par parallel
+        API->>Fun: Start funny fact
+    and
+        API->>WF: Run workflow (Resolver -> Main -> Critic)
+    end
+    Fun-->>WF: Fact + Wikipedia summary
+    WF-->>API: Final TurnState
+    API->>API: Hydrate movie ids
+    API->>Cos: Save session
+    API-->>Client: ChatTurnResponse (funnyFact + new turn)
+```
+
+**Agents.**
+
+| Agent | Job | Model | Framework | Failure behavior |
+|---|---|---|---|---|
+| Resolver | Decide if the user named a specific movie; emit `resolved`, `ambiguous`, `none` or `error` | Azure OpenAI (`AzureOpenAI:DeploymentName`) | MAF `AIAgent` with structured JSON (`ResolverOutcome`) | Any parse error or exception downgrades to `none` or `error`; main agent still runs |
+| Main agent | Answer the turn, calling TMDb, OMDb, Wikipedia, YouTube and date tools; emit `MovieListResponse` | Azure OpenAI (same deployment) | MAF `AIAgent`, `MaximumIterationsPerRequest = 12` | Workflow exception after a main answer is kept; otherwise 503 |
+| Critic | Grade the funny fact against its Wikipedia summary | Claude Haiku 5.5 (`claude-haiku-5.5`) via GitHub Copilot SDK | MAF `AIAgent` adapter over `CopilotClient` | 15 s timeout; on timeout, token miss or SDK error, critic is skipped and the fact is kept (fail-open) |
+
+## Tools
+
+**Twenty-one tools, grouped by source.** The main agent gets every tool in this table; the resolver gets only `SearchMovies` and `SearchForPeople`.
+
+YouTube is not a separate tool source: `GetMovieTrailers` and `HandleTrailerRequest` build YouTube URLs from TMDb (The Movie Database) video records.
+
+| Source | Tools |
+|---|---|
+| TMDb (`Tools/TmdbTools.cs`, `Tools/TrailerTools.cs`) | `GetGenresList`, `SearchForPeople`, `GetPersonMovieCredits`, `SearchMovies`, `GetMovieTrailers`, `SearchKeywords`, `DescribeMovie`, `DiscoverMovies`, `HandleTrailerRequest` |
+| OMDb (Open Movie Database) (`Tools/OmdbTools.cs` via `ChatPlanner`) | `GetMovieRating`, `CompareMovieRatings`, `FilterMoviesByRating` |
+| Wikipedia (`Tools/WikipediaTools.cs` via `ChatPlanner`) | `GetChatContext`, `GetMovieContext` |
+| DateTime (`Tools/DateTimeTools.cs`) | `Today`, `ThisMonth`, `ThisYear`, `PastYearsRange`, `PastMonthsRange`, `PastDaysRange`, `OffsetDate` |
+
+Every tool is wrapped by `InstrumentedAIFunction` so duration and outcome land in metrics.
+
+## Telemetry
+
+**Per agent step.** OpenTelemetry spans named `movie-tracker-api.chat-resolver`, `movie-tracker-api.chat-critic`, plus the MAF client spans from `UseOpenTelemetry`. Each span carries token usage tags; cost is computed from token counts and configured per-million rates.
+Instruments in `Telemetry/Telemetry.cs`: `gen_ai.client.tool.duration`, `gen_ai.client.tool.invocations`, `chat.turn.tool_calls`, `chat.context.retained_ratio`, `gen_ai.usage.cost_usd`.
+
+## Eval harness (`MovieTracker.Evals`)
+
+**Two cases per check, SKIP for missing truth.** Each run picks two live popular titles from TMDb, builds one case per template against each, runs it through the real API, and grades the answer with a MAF `LocalEvaluator` check per group. Rating cases use TMDb `top_rated`; `asksClarification` uses the top two exact-title TMDb matches.
+
+```mermaid
+flowchart TD
+    TMDB["TMDb popular titles"] --> SEL["Pick two run titles"]
+    TEMPL["Templates + anchors<br/>eval-movie-templates.json<br/>eval-movie-cases.json"] --> BUILD["Build cases"]
+    SEL --> BUILD
+    BUILD --> API["/api/chat/start -> /ask/v2"]
+    API --> GROUP["Group by check"]
+    GROUP --> EVAL["MAF LocalEvaluator<br/>one IEvalCheck per group"]
+    EVAL --> REP["Table + totals"]
+    EVAL --> STORE["results/last-run.json"]
+    STORE --> CMP["Compare with previous"]
+```
+
+**Checks.**
+
+| Check | Pass condition | Truth source |
+|---|---|---|
+| `listIncludes` | Every expected title appears in the answer | Anchor file |
+| `asksClarification` | Answer contains `?` and a clarifying phrase, and mentions both expected release years | TMDb top two exact-title matches |
+| `director` | Expected director name appears in the answer | TMDb credits |
+| `actorFilmography` | Every returned movie is in the actor's filmography (no extras) | TMDb |
+| `identifyByPlot` | The source movie is named in the answer | TMDb popular title |
+| `genreDecade` | Returned movies match the requested genre and decade | TMDb |
+| `rating` | Expected IMDb rating string appears | OMDb |
+| `trailer` | A `[TRAILER]` tag resolves to an expected YouTube video key | TMDb videos |
+| `followUpDirector` | The follow-up turn names the director | TMDb credits |
+| `funnyFactNotEmpty` | `funnyFact` field in the API response is non-empty | API response itself |
+
+**Results (per `specs/014-multi-agent/report.md`).** Option A (single agent) scored 17 / 18; Option B (multi-agent) scored 18 / 19 (1 skipped).
+
+`asksClarification` is new in Option B and passes 2 / 2; it is not plotted below because Option A has no comparable value.
+
+```mermaid
+xychart-beta
+    title "Per-check pass rate (checks shared by Option A and Option B)"
+    x-axis ["listIncl", "director", "actorFilm", "identPlot", "genreDec", "rating", "trailer", "followDir", "funnyFact"]
+    y-axis "pass rate" 0 --> 1
+    bar [1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0]
+    bar [1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0]
+```
+
+The first bar is Option A, the second is Option B.
+
+**How to run.** Local: `dotnet run --project MovieTracker.Evals` after `az login` (see [`infrastructure/README.md`](infrastructure/README.md) for the local config). GitHub Actions: the `Eval` workflow (`.github/workflows/eval.yml`) is manual (`workflow_dispatch`); it runs the harness, writes a job summary and uploads `last-run.json`.
+
+## Infrastructure
+
+**Azure resources (`infrastructure/main.bicep`).** A user-assigned managed identity (MI) holds the Container App's data-plane role edges. The GitHub OIDC (OpenID Connect) principal gets its own Key Vault and Cosmos roles so the eval and infra workflows can authenticate without stored credentials.
+
+```mermaid
+flowchart LR
+    MI["User-assigned MI<br/>movie-tracker-api-identity"]
+    GH["GitHub OIDC principal"]
+    KV["Key Vault<br/>movie-tracker-kv"]
+    ACR["ACR<br/>movietracker"]
+    COS["Cosmos DB<br/>movie-tracker-cosmos<br/>serverless + vector"]
+    ENV["Container Apps Env<br/>movie-tracker-env"]
+    APP["Container App<br/>movie-tracker-api"]
+    LAW["Log Analytics<br/>movie-tracker-law"]
+    AI["App Insights<br/>movie-tracker-ai"]
+    OWN["RG Owner role<br/>budget email target"]
+    BUD["Budget<br/>movie-tracker-budget<br/>80% actual, 100% forecast"]
+    MI -->|Secrets User| KV
+    MI -->|AcrPull| ACR
+    MI -->|Data Contributor| COS
+    GH -->|Secrets User| KV
+    GH -->|Data Contributor| COS
+    APP --> MI
+    APP --> ENV
+    APP -->|image| ACR
+    ENV --> LAW
+    AI --> LAW
+    APP --> AI
+    BUD --> OWN
+```
+
+One-time setup, secrets and Cosmos local development live in [`infrastructure/README.md`](infrastructure/README.md).
+
+## DevOps
+
+**Three API workflows, all OIDC.** Every workflow signs in to Azure with GitHub OIDC. The `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` identifiers are stored as GitHub Actions secrets; no Azure credential material is stored.
+
+```mermaid
+flowchart TD
+    subgraph BP["acr-build-push.yml (push to main or manual dispatch)"]
+        B1["Compute IMAGE_TAG<br/>run_number + short SHA"] --> B2["az acr build"]
+        B2 --> B3["Update Container App to new tag"]
+        B3 --> B4["ACR purge, keep last two"]
+    end
+    subgraph ID["infra-deploy.yml (push, PR (Pull Request) or manual dispatch)"]
+        I1["Validate Bicep<br/>every trigger"] --> I2["What-If<br/>on PR"]
+        I1 --> I3["Deploy<br/>main push, or dispatch from main"]
+    end
+    subgraph EV["eval.yml (manual dispatch only)"]
+        E1["dotnet run MovieTracker.Evals"] --> E2["Job summary + last-run.json artifact"]
+    end
+```
+
+**Frontend pipeline (`anoushm/movie-tracker-app`, Azure Static Web Apps).**
+
+```mermaid
+flowchart LR
+    SRC["Push / PR"] --> BUILD["Build<br/>Angular + Playwright install"]
+    BUILD --> STAGE["Deploy to staging slot"]
+    STAGE --> WAIT["Wait + verify URL"]
+    WAIT --> E2E["Playwright E2E tests"]
+    E2E -->|pass| PROD["Deploy same build to production"]
+    E2E -->|fail| STOP["Cancel production"]
+```
+
+See the frontend repo's workflow file for details: [anoushm/movie-tracker-app .github/workflows/](https://github.com/anoushm/movie-tracker-app/tree/main/.github/workflows).
+
+## API endpoints
+
+**Three chat routes plus five probes.**
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/chat/start` | Create a new chat session; returns `{ chatId }` |
+| `POST /api/chat/{chatId}/ask` | Ask the movie assistant; returns the full chat history as `ChatMessageResponse` |
+| `POST /api/chat/{chatId}/ask/v2` | Ask the movie assistant; returns only the new assistant turn as `ChatTurnResponse` |
+| `GET /health` | Liveness probe |
+| `GET /health/ready` | Readiness probe |
+| `GET /health/cosmos` | Cosmos DB connectivity probe (real read round trip via managed identity) |
+| `GET /health/tmdb` | TMDb connectivity probe |
+| `GET /health/openai` | Azure OpenAI connectivity probe |
+| `GET /version` | Build info and environment |
+
+## Run locally
+
+**One-time setup lives in [`infrastructure/README.md`](infrastructure/README.md)** (Key Vault secrets, Cosmos role grant, `appsettings.Development.json`). After that:
+
+```bash
+az login
+# Required: ASP.NET Core Development environment active (via launchSettings.json or $env:ASPNETCORE_ENVIRONMENT = "Development")
+dotnet run --project MovieTracker.Api/MovieTracker.Api.csproj
+# Separately, run the evaluation harness:
+dotnet run --project MovieTracker.Evals
+```
+
+The harness always runs in Development (`HarnessHost` selects it).
+
+## Built with Spec Kit
+
+**One spec per slice.** Each slice runs through `/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, `/speckit.implement`; every stage ends with a Codex cross-review and loops until approved.
+
+| Slice | What it did |
+|---|---|
+| [001-cosmos-db](specs/001-cosmos-db/spec.md) | Provision Cosmos DB in Azure and prove the deployed Container App can reach it |
+| [002-chat-start](specs/002-chat-start/spec.md) | Add `GET /api/chat/start` that creates a session document in Cosmos via managed identity |
+| [003-agent-turn](specs/003-agent-turn/spec.md) | Add `/api/chat/{chatId}/ask` and `/ask/v2` on the single agent with TMDb tools and movie hydration |
+| [004-chat-planner-tools](specs/004-chat-planner-tools/spec.md) | Add ratings, trailers, Wikipedia-grounded context and funny-fact tools to the agent |
+| [005-telemetry-port](specs/005-telemetry-port/spec.md) | Port the five custom instruments and App Insights wiring from the old Function App |
+| [006-cutover](specs/006-cutover/spec.md) | Point the frontend at the Container App, tighten CORS and stop the old Function App |
+| [007-cleanup-naming](specs/007-cleanup-naming/spec.md) | Rename folders to the `Agents/` `Tools/` `Chat/` layout with no behavior change on retained endpoints |
+| [008-eval-harness](specs/008-eval-harness/spec.md) | Build the eval harness with ten cases, MAF `LocalEvaluator` grading, totals line |
+| [009-budget-alert](specs/009-budget-alert/spec.md) | Add the monthly cost budget with 80% actual and 100% forecast email alerts to the resource-group Owner |
+| [010-eval-score-fixes](specs/010-eval-score-fixes/prompt.md) | Fix eval failures that were about question quality, not agent behavior |
+| [011-local-azure-config](specs/011-local-azure-config/spec.md) | Make the local eval harness run with only `az login` and a gitignored `appsettings.Development.json` |
+| [012-eval-cleanup](specs/012-eval-cleanup/spec.md) | Two cases per check, SKIP for missing truth, folders per concern, `EvalRunner` extracted |
+| [013-chat-pipeline](specs/013-chat-pipeline/spec.md) | Move answer-building out of endpoints into `IChatPipeline` / `ChatPipeline` |
+| [014-multi-agent](specs/014-multi-agent/spec.md) | Add the resolver agent and the Copilot SDK critic as a MAF workflow, plus the `asksClarification` eval check |
+| [015-readme-showcase](specs/015-readme-showcase/prompt.md) | This README rewrite; setup content moves to `infrastructure/README.md` |
