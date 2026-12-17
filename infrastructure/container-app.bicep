@@ -120,6 +120,7 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
         corsPolicy: {
           allowedOrigins: [
             'https://green-mud-037bbdc1e.5.azurestaticapps.net'
+            'https://movies.anoush.net'
             'http://localhost:4200'
           ]
           allowedMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
